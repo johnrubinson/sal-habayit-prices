@@ -1,0 +1,6 @@
+dumps/
+site/
+prev/
+node_modules/
+__pycache__/
+*.pyc
