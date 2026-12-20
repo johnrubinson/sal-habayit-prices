@@ -1,0 +1,118 @@
+# Downloads the chains' price-law files three times a day, shrinks them and publishes them on GitHub Pages.
+# The app reads https://<user>.github.io/<repo>/v1/…
+name: מחירי הרשתות
+
+on:
+  schedule:
+    # 07:40, 13:40, 19:40 Israel time (winter; one hour later in summer)
+    - cron: '40 5,11,17 * * *'
+  workflow_dispatch:
+    inputs:
+      chains:
+        description: 'רק רשתות מסוימות (שמות מופרדים בפסיק, ריק = כולן)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write # saves the store-location cache back to the repository
+  pages: write
+  id-token: write
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the scraper
+        run: pip install --upgrade il-supermarket-scraper
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Previous data (to keep chains that fail today and track price changes)
+        run: |
+          node prev.mjs "${{ steps.pages.outputs.base_url }}" prev
+          # First run: start from the snapshot that ships with the app (every chain, the catalog's names,
+          # photos and departments), so chains that block servers abroad aren't lost on day one.
+          if [ ! -f prev/v1/manifest.json ]; then
+            node prev.mjs https://app.sal-habayit.workers.dev/prices prev
+          fi
+
+      - name: Download today's files from every chain
+        continue-on-error: true
+        timeout-minutes: 240
+        env:
+          CHAINS: ${{ github.event.inputs.chains }}
+        run: python download.py dumps
+
+      # A second downloader straight from the chains' public portals, for chains the tool above misses
+      # (the same file twice is fine: build.mjs takes the newest per store). Public user names only, no passwords.
+      - name: Extra chains from their public portals
+        continue-on-error: true
+        timeout-minutes: 60
+        run: >-
+          node dev/fetch.mjs dumps/extra
+          shufersal superpharm hazihinam wolt pub:carrefour
+          pp:RamiLevi pp:yohananof pp:doralon pp:TivTaam pp:freshmarket pp:Keshet pp:Stop_Market pp:politzer pp:osherad pp:SuperCofixApp
+          bina:goodpharm:7290058197699 bina:kingstore:7290058108879 bina:maayan2000:7290058159628
+          bina:shefabirkathashem:7290058134977 bina:shuk-hayir:7290058148776 bina:superbareket:7290875100001
+          bina:supersapir:7290058156016 bina:zolvebegadol:7290058173198
+
+      - name: Shrink into base prices + per-store differences
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: node build.mjs dumps site --prev prev
+
+      - name: Locate new stores (OpenStreetMap, 1 request per second)
+        continue-on-error: true
+        timeout-minutes: 40
+        run: node geocode.mjs site --max 1800
+
+      - name: Every locality and street (data.gov.il, refreshed weekly) for the address search
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          node geocode.mjs site --cities --max 400
+          node places.mjs site
+
+      - name: Save the location cache
+        continue-on-error: true
+        run: |
+          if [ -n "$(git status --porcelain geo)" ]; then
+            git config user.name "prices-bot"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add geo
+            git commit -m "store locations"
+            git push
+          fi
+
+      - name: Site files
+        run: |
+          rm -f site/stores-to-locate.json
+          touch site/.nojekyll
+          cp README.md site/README.md || true
+          du -sh site/v1 && cat site/v1/manifest.json | head -c 2000
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
