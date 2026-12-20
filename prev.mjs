@@ -1,11 +1,12 @@
-// Downloads the currently published data (the previous run) so build.mjs can
-// keep chains that failed today and track price changes.
-//   node prev.mjs <published-base-url> <dir>
+// Downloads already published data so build.mjs can keep chains that couldn't be downloaded in this run and
+// track price changes. With several addresses, every chain comes from wherever it is newer: some chains only
+// answer inside Israel, so their prices arrive through the snapshot that ships with the app.
+//   node prev.mjs <dir> <published-base-url> [<another-base-url> …]
 import fs from 'node:fs';
 import path from 'node:path';
 
-const [base, dir] = process.argv.slice(2);
-const get = async (rel) => {
+const [dir, ...bases] = process.argv.slice(2);
+const get = async (base, rel) => {
   for (let i = 0; i < 3; i++) {
     try {
       const r = await fetch(`${base}/v1/${rel}`);
@@ -16,34 +17,72 @@ const get = async (rel) => {
   }
   return null;
 };
+const json = async (base, rel) => {
+  try {
+    return JSON.parse((await get(base, rel)).toString());
+  } catch {
+    return null;
+  }
+};
 const save = (rel, buf) => {
   const p = path.join(dir, 'v1', rel);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, buf);
 };
 
-const man = await get('manifest.json');
-const st = await get('stores.json');
-if (!man || !st) {
+const sources = [];
+for (const base of bases) {
+  const man = await json(base, 'manifest.json');
+  const stores = await json(base, 'stores.json');
+  if (man?.chains && stores?.s) sources.push({ base, man, stores });
+  console.log(`source ${sources.length && sources.at(-1).base === base ? 'ok' : 'empty'}: ${base}`);
+}
+if (!sources.length) {
   console.log('no previous data (first run)');
   process.exit(0);
 }
-save('manifest.json', man);
-save('stores.json', st);
-const stores = JSON.parse(st.toString());
-const list = [
-  'catalog.json',
-  'catalog-more.json',
-  ...Object.keys(JSON.parse(man.toString()).chains).flatMap((c) => [`c/${c}.json`, `c/${c}.d.json`]),
-  ...stores.s.map((r) => `s/${stores.c[r[0]]}_${r[1]}.json`),
-];
+
+/** chain → the source with its newest files */
+const pick = new Map();
+for (const s of sources)
+  for (const [id, m] of Object.entries(s.man.chains)) {
+    const best = pick.get(id);
+    if (!best || String(m.t) > String(best.man.chains[id].t)) pick.set(id, s);
+  }
+
+const manifest = { ...sources[0].man, chains: {} };
+const merged = { ...sources[0].stores, c: [], cn: [], sub: {}, s: [] };
+const list = []; // [base, file]
+for (const [id, src] of pick) {
+  const { base, man, stores } = src;
+  const from = stores.c.indexOf(id);
+  if (from < 0) continue;
+  const to = merged.c.push(id) - 1;
+  merged.cn.push(stores.cn[from]);
+  manifest.chains[id] = man.chains[id];
+  for (const [k, v] of Object.entries(stores.sub || {})) if (k.startsWith(from + '_')) merged.sub[to + k.slice(String(from).length)] = v;
+  list.push([base, `c/${id}.json`], [base, `c/${id}.d.json`]);
+  for (const r of stores.s)
+    if (r[0] === from) {
+      merged.s.push([to, ...r.slice(1)]);
+      list.push([base, `s/${id}_${r[1]}.json`]);
+    }
+}
+manifest.stores = merged.s.length;
+save('manifest.json', JSON.stringify(manifest));
+save('stores.json', JSON.stringify(merged));
+
+// The catalog: names, photos and departments as last published.
+const cat = sources.find((s) => s.man.catalog) || sources[0];
+list.push([cat.base, 'catalog.json'], [cat.base, 'catalog-more.json']);
+
 let i = 0;
 let ok = 0;
 await Promise.all(
   Array.from({ length: 16 }, async () => {
     while (i < list.length) {
-      const rel = list[i++];
-      const b = await get(rel);
+      const [base, rel] = list[i++];
+      const b = await get(base, rel);
       if (b) {
         save(rel, b);
         ok++;
@@ -51,4 +90,4 @@ await Promise.all(
     }
   })
 );
-console.log(`previous data: ${ok}/${list.length} files`);
+console.log(`previous data: ${ok}/${list.length} files, ${merged.c.length} chains, ${merged.s.length} stores`);

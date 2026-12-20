@@ -36,7 +36,8 @@ const geoFile = opt('--geo') || path.join(here, 'geo', 'cache.json');
 const OUT = path.join(outRoot, 'v1');
 const NOW = Date.now();
 const DAY = 86400000;
-const KEEP_DAYS = 4; // data older than this is dropped
+const KEEP_DAYS = 4; // downloaded files older than this are ignored
+const CARRY_DAYS = 14; // a chain that can't be downloaded keeps its last prices this long (the app shows their age)
 const t0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
 
@@ -148,10 +149,10 @@ function* blocksOfString(xml, tags) {
   while ((m = re.exec(xml))) yield m[2];
 }
 // Some chains fill missing fields with a placeholder ("unknown", "0", "-", "לא ידוע").
-const realText = (v) => {
+function realText(v) {
   const t = String(v || '').trim();
   return /^(unknown|null|none|n\/?a|לא ידוע|אין|0|-+|\.+)$/i.test(t) ? '' : t;
-};
+}
 function addStore(c, s, sid, sname) {
   const id = intStr(s.storeid || s.storeno || s.branchid);
   if (!id) return;
@@ -189,6 +190,7 @@ const keyStr = (k) => keyList[idOf(k)];
 function* itemsOf(s) {
   for (let j = 0; j < s.ids.length; j++) yield [keyList[s.ids[j]], s.pw[j] >> 1, s.pw[j] & 1];
 }
+const BUILD = NOW.toString(36);
 const perChain = new Map(); // chainId → [{ store, sub, stamp, ids: Int32Array, pw: Int32Array }]
 const namesPerChain = new Map(); // chainId → Map(key → [name, manufacturer]) – for matching generic items
 let priceCount = 0;
@@ -520,6 +522,7 @@ for (const [chainId, stores] of perChain) {
   const chainFile = {
     g: genericMap,
     v: 2,
+    b: BUILD, // the same in the chain file and its store files: they only make sense together
     id: chainId,
     name: c.name,
     t: isoTime(newest),
@@ -554,6 +557,7 @@ for (const [chainId, stores] of perChain) {
     const myPromos = [...(pc?.stores.get(s.store) || [])].map((k) => promoIndex.get(k)).filter((i) => i !== undefined).sort((a, b) => a - b);
     sb += write(`s/${chainId}_${s.store}.json`, {
       v: 2,
+      b: BUILD,
       t: isoTime(s.stamp),
       sb: s.sub || '0',
       n: s.ids.length,
@@ -573,25 +577,52 @@ for (const [chainId, stores] of perChain) {
 
 /* ───────── 6. carry over chains missing from this run (a site that was down today) ───────── */
 
+/** A carried-over chain still counts in the catalog (how many stores and chains sell a product, its price range). */
+function foldCarried(chainId, storeIds) {
+  const cf = readJson(prevPath('c', chainId + '.json'));
+  if (!cf?.k) return;
+  const un = (a = []) => {
+    let acc = 0;
+    return a.map((v) => (acc += v));
+  };
+  const keys = un(cf.k).map(String);
+  const ranges = Object.fromEntries(Object.entries(cf.sb || {}).map(([id, s]) => [id, un(s.a)]));
+  const count = new Map();
+  for (const id of storeIds) {
+    const s = readJson(prevPath('s', `${chainId}_${id}.json`));
+    if (!s?.a) continue;
+    const has = new Set(ranges[s.sb || '0'] || Object.values(ranges)[0] || []);
+    for (const i of un(s.a)) has.add(i);
+    for (const i of un(s.r)) has.delete(i);
+    for (const i of has) if (i < keys.length) count.set(keys[i], (count.get(keys[i]) || 0) + 1);
+  }
+  const weighted = {};
+  for (const i of cf.w || []) weighted[i] = 1;
+  foldIntoCatalog(chainId, keys, new Map(), cf.p, weighted, count); // names come from the previous catalog
+}
+
 const prevManifest = readJson(prevPath('manifest.json'));
 const prevStores = readJson(prevPath('stores.json'));
 if (prevManifest && prevStores) {
   for (const [chainId, m] of Object.entries(prevManifest.chains)) {
     if (manifest.chains[chainId]) continue;
-    if (!m.t || Date.parse(m.t + ':00+02:00') < NOW - KEEP_DAYS * DAY) continue;
+    if (!m.t || Date.parse(m.t + ':00+02:00') < NOW - CARRY_DAYS * DAY) continue;
     const cf = prevPath('c', chainId + '.json');
     if (!fs.existsSync(cf)) continue;
     fs.copyFileSync(cf, path.join(OUT, 'c', chainId + '.json'));
     const df = prevPath('c', chainId + '.d.json');
     if (fs.existsSync(df)) fs.copyFileSync(df, path.join(OUT, 'c', chainId + '.d.json'));
     let kept = 0;
+    const keptIds = [];
     for (const row of prevStores.s.filter((r) => prevStores.c[r[0]] === chainId)) {
       const f = prevPath('s', `${chainId}_${row[1]}.json`);
       if (!fs.existsSync(f)) continue;
       fs.copyFileSync(f, path.join(OUT, 's', `${chainId}_${row[1]}.json`));
       storeRows.push({ chainId, info: { id: String(row[1]), sub: row[2] ? String(row[2]) : '', name: row[3], city: row[4], address: row[5], lat: row[6], lon: row[7], p: row[9] }, t: row[8] });
       kept++;
+      keptIds.push(row[1]);
     }
+    foldCarried(chainId, keptIds);
     manifest.chains[chainId] = { ...m, carried: true };
     if (!chainOf(chainId).name) chainOf(chainId).name = m.name;
     const sn = prevStores.sub || {};
