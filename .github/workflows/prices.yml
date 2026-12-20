@@ -48,12 +48,9 @@ jobs:
 
       - name: Previous data (to keep chains that fail today and track price changes)
         run: |
-          node prev.mjs "${{ steps.pages.outputs.base_url }}" prev
-          # First run: start from the snapshot that ships with the app (every chain, the catalog's names,
-          # photos and departments), so chains that block servers abroad aren't lost on day one.
-          if [ ! -f prev/v1/manifest.json ]; then
-            node prev.mjs https://app.sal-habayit.workers.dev/prices prev
-          fi
+          # Every chain from wherever it is newer: what this job published last, or the snapshot in the app
+          # (which also has the chains that answer only inside Israel).
+          node prev.mjs prev "${{ steps.pages.outputs.base_url }}" https://app.sal-habayit.workers.dev/prices
 
       - name: Download today's files from every chain
         continue-on-error: true
@@ -100,6 +97,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add geo
             git commit -m "store locations"
+            git pull --rebase
             git push
           fi
 
