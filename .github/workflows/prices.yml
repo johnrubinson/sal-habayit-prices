@@ -49,8 +49,8 @@ jobs:
       - name: Previous data (to keep chains that fail today and track price changes)
         run: |
           # Every chain from wherever it is newer: what this job published last, or the snapshot in the app
-          # (which also has the chains that answer only inside Israel).
-          node prev.mjs prev "${{ steps.pages.outputs.base_url }}" https://app.sal-habayit.workers.dev/prices
+          # (prices-il: the chains that answer only inside Israel, refreshed on the family computer – scripts/prices-il.ps1).
+          node prev.mjs prev "${{ steps.pages.outputs.base_url }}" https://prices-il.sal-habayit.workers.dev https://app.sal-habayit.workers.dev/prices
 
       - name: Download today's files from every chain
         continue-on-error: true
