@@ -108,7 +108,7 @@ jobs:
           cp README.md site/README.md || true
           du -sh site/v1 && cat site/v1/manifest.json | head -c 2000
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: site
 
