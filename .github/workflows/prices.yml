@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 340
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,5 +112,16 @@ jobs:
         with:
           path: site
 
+      # GitHub sometimes can't find the upload for a moment right after it ("No artifacts named github-pages"):
+      # then one more try a minute later, instead of losing this run's prices.
       - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait a minute before trying again
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
