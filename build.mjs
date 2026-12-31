@@ -513,6 +513,9 @@ for (const [chainId, stores] of perChain) {
       promoDesc.push(p.desc);
     }
 
+  // Names of the chain's own codes (fresh produce by weight, in-store items): they have no barcode, so no catalog
+  // can name them – the app finds "כרוב אדום" among them by name.
+  const localNames = local.map((k) => String((namesPerChain.get(chainId)?.get(k) || [''])[0]).replace(/\s+/g, ' ').trim().slice(0, 40));
   const carriedAll = keys.map((k) => count.get(k) || 0);
   const genericMap = matchGeneric(keys, namesPerChain.get(chainId) || new Map(), carriedAll, base, weighted, stores.length);
   foldIntoCatalog(chainId, numeric, namesPerChain.get(chainId) || new Map(), base, weighted, count);
@@ -528,6 +531,7 @@ for (const [chainId, stores] of perChain) {
     t: isoTime(newest),
     k: delta(numeric.map(Number)),
     l: local.map((k) => k.slice(1)),
+    ln: localNames,
     p: base,
     w: [...weighted.keys()].filter((i) => weighted[i]),
     sb: subsOut,
